@@ -1548,3 +1548,73 @@ fn test_ipv4_fragment_size() {
         );
     }
 }
+
+#[rstest]
+#[case(Medium::Ip)]
+#[cfg(all(feature = "socket-tcp", feature = "medium-ip"))]
+fn test_repeated_syn_goes_to_its_own_socket(#[case] medium: Medium) {
+    use crate::socket::tcp;
+    use crate::wire::{TcpPacket, TcpRepr};
+
+    let (mut iface, mut sockets, _) = setup(medium);
+    let socket = || {
+        tcp::Socket::new(
+            tcp::SocketBuffer::new(vec![0; 64]),
+            tcp::SocketBuffer::new(vec![0; 64]),
+        )
+    };
+    let first = sockets.add(socket());
+    let second = sockets.add(socket());
+    sockets.get_mut::<tcp::Socket>(second).listen(80).unwrap();
+
+    let (src_addr, dst_addr) = (
+        Ipv4Address::new(127, 0, 0, 2),
+        Ipv4Address::new(127, 0, 0, 1),
+    );
+    let tcp_repr = TcpRepr {
+        src_port: 4000,
+        dst_port: 80,
+        control: TcpControl::Syn,
+        seq_number: TcpSeqNumber(1),
+        ack_number: None,
+        window_len: 1024,
+        window_scale: None,
+        max_seg_size: None,
+        sack_permitted: false,
+        sack_ranges: [None, None, None],
+        timestamp: None,
+        payload: &[],
+    };
+    let ip_repr = IpRepr::Ipv4(Ipv4Repr {
+        src_addr,
+        dst_addr,
+        next_header: IpProtocol::Tcp,
+        payload_len: tcp_repr.buffer_len(),
+        hop_limit: 64,
+    });
+    let mut bytes = vec![0; tcp_repr.buffer_len()];
+    tcp_repr.emit(
+        &mut TcpPacket::new_unchecked(&mut bytes[..]),
+        &src_addr.into(),
+        &dst_addr.into(),
+        &ChecksumCapabilities::default(),
+    );
+
+    iface
+        .inner
+        .process_tcp(&mut sockets, false, ip_repr.clone(), &bytes);
+    // An earlier socket starts to listen, and the client sends its SYN again.
+    sockets.get_mut::<tcp::Socket>(first).listen(80).unwrap();
+    iface
+        .inner
+        .process_tcp(&mut sockets, false, ip_repr, &bytes);
+
+    assert_eq!(
+        sockets.get::<tcp::Socket>(first).state(),
+        tcp::State::Listen
+    );
+    assert_eq!(
+        sockets.get::<tcp::Socket>(second).state(),
+        tcp::State::SynReceived
+    );
+}
