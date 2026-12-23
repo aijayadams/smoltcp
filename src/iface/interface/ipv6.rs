@@ -681,6 +681,15 @@ impl Interface {
                 });
 
                 for route in required_routes {
+                    // Routers announce themselves in any number. The IPv4 gateway needs a place too,
+                    // also when it becomes known after them.
+                    #[cfg(feature = "proto-ipv4")]
+                    let reserved = !routes.iter().any(|r| r.is_ipv4_gateway()) as usize;
+                    #[cfg(not(feature = "proto-ipv4"))]
+                    let reserved = 0;
+                    if routes.len() + reserved >= routes.capacity() {
+                        break;
+                    }
                     if routes.iter().all(|r| match (&r.cidr, &r.via_router) {
                         (IpCidr::Ipv6(cidr), IpAddress::Ipv6(via_router)) => {
                             !route.same_route(cidr, via_router)
