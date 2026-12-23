@@ -1866,3 +1866,42 @@ fn test_solicited_node_multicast_autojoin(#[case] medium: Medium) {
     assert!(!iface.has_multicast_group(addr1.solicited_node()));
     assert!(!iface.has_multicast_group(addr2.solicited_node()));
 }
+
+#[rstest]
+#[case(Medium::Ethernet)]
+#[cfg(all(feature = "proto-ipv6-slaac", feature = "proto-ipv4"))]
+fn test_many_routers_leave_room_for_ipv4_gateway(#[case] medium: Medium) {
+    let (mut iface, _, _) = setup(medium);
+    let router = |i| Ipv6Address::new(0xfe80, 0, 0, 0, 0, 0, 0, i);
+    let now = Instant::ZERO;
+    let count = crate::config::IFACE_MAX_ROUTE_COUNT as u16 + 1;
+    for i in 1..=count {
+        iface
+            .inner
+            .slaac
+            .process_advertisement(&router(i), Duration::from_secs(600), None, now);
+        iface.sync_slaac_state(now);
+    }
+    assert!(iface.routes().get_default_ipv6_route().is_some());
+
+    let gateway = Ipv4Address::new(192, 0, 2, 1);
+    assert_eq!(
+        iface
+            .routes_mut()
+            .add_default_ipv4_route(gateway)
+            .map(|_| ()),
+        Ok(())
+    );
+    // Again, with the IPv4 gateway in its place: still there, and another gateway can replace it.
+    iface.sync_slaac_state(now);
+    let gateway = Ipv4Address::new(192, 0, 2, 2);
+    assert_eq!(
+        iface
+            .routes_mut()
+            .add_default_ipv4_route(gateway)
+            .map(|_| ()),
+        Ok(())
+    );
+    let route = iface.routes().get_default_ipv4_route().unwrap();
+    assert_eq!(route.via_router, IpAddress::Ipv4(gateway));
+}
